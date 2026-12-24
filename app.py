@@ -127,3 +127,9 @@ HTML_PAGE = """<!doctype html>
 @app.get("/", response_class=HTMLResponse)
 def home():
     return HTML_PAGE
+
+from fastapi.responses import PlainTextResponse
+
+@app.get("/validation-key.txt", response_class=PlainTextResponse)
+def validation_key():
+    return "da2fa51f092589c2e66f6931ab30a21ae1337f9b05b6dbfa353559c4f43d2086e41ff6654c1a27ffbb1e35a2330cd03b8a83af7daee1e0c6cc75c62f04d0c3bd"
