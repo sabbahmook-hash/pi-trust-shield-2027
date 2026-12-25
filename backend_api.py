@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -18,6 +19,10 @@ app = FastAPI(title="Pi-Trust Shield API")
 
 DB_PATH = os.getenv("DEALS_DB_PATH", "deals.db")
 PI_API_BASE = "https://api.minepi.com/v2"
+
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
+USE_SUPABASE = bool(SUPABASE_URL and SUPABASE_KEY)
 
 ALLOWED_TRANSITIONS = {
     "DRAFT": {"LOCKED_TERMS"},
@@ -41,7 +46,42 @@ def init_db():
         conn.commit()
 
 
+def _supabase_request(method: str, path: str, payload: Optional[dict] = None, extra_headers: Optional[dict] = None):
+    url = f"{SUPABASE_URL}/rest/v1/{path}"
+    headers = {
+        "apikey": SUPABASE_KEY,
+        "Authorization": f"Bearer {SUPABASE_KEY}",
+        "Content-Type": "application/json",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")
+        raise HTTPException(status_code=502, detail=f"Supabase error ({e.code}): {err_body}")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Supabase connection error: {str(e)}")
+
+
 def save_deal(deal: dict):
+    if USE_SUPABASE:
+        _supabase_request(
+            "POST",
+            "deals?on_conflict=deal_id",
+            payload={
+                "deal_id": deal["deal_id"],
+                "data": deal,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+            extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+        )
+        return
+
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO deals (deal_id, data) VALUES (?, ?)",
@@ -51,6 +91,13 @@ def save_deal(deal: dict):
 
 
 def load_deal(deal_id: str) -> Optional[dict]:
+    if USE_SUPABASE:
+        q_id = urllib.parse.quote(deal_id, safe="")
+        rows = _supabase_request("GET", f"deals?deal_id=eq.{q_id}&select=data&limit=1")
+        if rows and isinstance(rows, list):
+            return rows[0].get("data")
+        return None
+
     with sqlite3.connect(DB_PATH) as conn:
         row = conn.execute(
             "SELECT data FROM deals WHERE deal_id = ?", (deal_id,)
@@ -58,7 +105,8 @@ def load_deal(deal_id: str) -> Optional[dict]:
     return json.loads(row[0]) if row else None
 
 
-init_db()
+if not USE_SUPABASE:
+    init_db()
 
 
 class CreateDealRequest(BaseModel):
@@ -130,6 +178,7 @@ def health():
         "status": "ok",
         "network": "Staging (Testnet)",
         "api_key_configured": bool(os.getenv("PI_STAGING_API_KEY")),
+        "storage": "supabase" if USE_SUPABASE else "sqlite",
     }
 
 
