@@ -50,9 +50,10 @@ def _supabase_request(method: str, path: str, payload: Optional[dict] = None, ex
     url = f"{SUPABASE_URL}/rest/v1/{path}"
     headers = {
         "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
         "Content-Type": "application/json",
     }
+    if SUPABASE_KEY.startswith("eyJ"):
+        headers["Authorization"] = f"Bearer {SUPABASE_KEY}"
     if extra_headers:
         headers.update(extra_headers)
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
@@ -63,8 +64,10 @@ def _supabase_request(method: str, path: str, payload: Optional[dict] = None, ex
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="ignore")
+        print(f"SUPABASE_HTTP_ERROR {e.code}: {err_body}", flush=True)
         raise HTTPException(status_code=502, detail=f"Supabase error ({e.code}): {err_body}")
     except Exception as e:
+        print(f"SUPABASE_CONN_ERROR: {str(e)}", flush=True)
         raise HTTPException(status_code=502, detail=f"Supabase connection error: {str(e)}")
 
 
@@ -173,7 +176,6 @@ def canonical_payload(deal: dict) -> str:
 
 
 @app.api_route("/health", methods=["GET", "HEAD"])
-
 def health():
     return {
         "status": "ok",
