@@ -1,4 +1,4 @@
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from backend_api import app
 
 HTML_PAGE = """<!doctype html>
@@ -14,6 +14,10 @@ HTML_PAGE = """<!doctype html>
     input, textarea, button { width: 100%; box-sizing: border-box; padding: 10px; margin-top: 6px; margin-bottom: 10px; border-radius: 8px; border: 1px solid #cbd5e1; }
     button { background: #5b21b6; color: #fff; font-weight: 600; border: none; cursor: pointer; }
     button.secondary { background: #334155; }
+    button:disabled { background: #94a3b8; cursor: not-allowed; opacity: 0.65; }
+    .msg { padding: 10px; border-radius: 8px; margin-bottom: 10px; font-size: 14px; display: none; }
+    .msg.error { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; display: block; }
+    .msg.ok { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; display: block; }
     code { display: block; background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
     img.qr { max-width: 220px; display: block; margin: 10px auto; }
   </style>
@@ -38,12 +42,13 @@ HTML_PAGE = """<!doctype html>
 
   <div class="card" id="dealBox" style="display:none;">
     <h3>2. Deal Status & Receipt</h3>
+    <div id="statusMsg" class="msg"></div>
     <div id="dealSummary"></div>
     <img id="qrImg" class="qr" alt="Receipt QR" />
-    <button onclick="lockWithTestnetFee()">Lock Terms + Testnet Fee (Pi SDK)</button>
-    <button class="secondary" onclick="setStatus('DELIVERY_SUBMITTED', 'Seller marked delivered')">Mark Delivery Submitted</button>
-    <button class="secondary" onclick="setStatus('COMPLETED', 'Buyer confirmed receipt')">Confirm Completed</button>
-    <button class="secondary" onclick="setStatus('DISPUTE', 'Dispute opened for review')">Open Dispute</button>
+    <button id="btnLock" onclick="lockWithTestnetFee()">Lock Terms + Testnet Fee (Pi SDK)</button>
+    <button id="btnDeliver" class="secondary" onclick="setStatus('DELIVERY_SUBMITTED', 'Seller marked delivered')">Mark Delivery Submitted</button>
+    <button id="btnComplete" class="secondary" onclick="setStatus('COMPLETED', 'Buyer confirmed receipt')">Confirm Completed</button>
+    <button id="btnDispute" class="secondary" onclick="setStatus('DISPUTE', 'Dispute opened for review')">Open Dispute</button>
     <pre><code id="dealJson"></code></pre>
   </div>
 
@@ -55,17 +60,35 @@ HTML_PAGE = """<!doctype html>
       window.Pi.init({ version: "2.0", sandbox: true });
     }
 
+    function showMsg(text, isError = false) {
+      const el = document.getElementById("statusMsg");
+      if (!text) {
+        el.className = "msg";
+        el.innerText = "";
+        return;
+      }
+      el.className = isError ? "msg error" : "msg ok";
+      el.innerText = text;
+    }
+
     async function signInWithPi() {
       if (!window.Pi) {
         document.getElementById("userStatus").innerText = "Open inside Pi Browser Sandbox for Pi Auth.";
         return;
       }
-      const auth = await window.Pi.authenticate(["username", "payments"], () => {});
-      currentUser = auth.user;
-      document.getElementById("userStatus").innerText = "Signed in as @" + currentUser.username;
+      try {
+        const auth = await window.Pi.authenticate(["username", "payments"], (incompletePayment) => {
+          console.log("Incomplete payment found:", incompletePayment);
+        });
+        currentUser = auth.user;
+        document.getElementById("userStatus").innerText = "Signed in as @" + currentUser.username;
+      } catch (err) {
+        document.getElementById("userStatus").innerText = "Auth error: " + (err.message || err);
+      }
     }
 
     async function createDeal() {
+      showMsg("");
       const body = {
         seller_pi_user: document.getElementById("seller").value,
         buyer_pi_user: document.getElementById("buyer").value,
@@ -78,26 +101,63 @@ HTML_PAGE = """<!doctype html>
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      currentDeal = await res.json();
+      const data = await res.json();
+      if (!res.ok) {
+        showMsg(data.detail || "Failed to create deal", true);
+        return;
+      }
+      currentDeal = data;
+      showMsg("Deal created successfully.", false);
       renderDeal();
     }
 
     async function lockWithTestnetFee() {
       if (!currentDeal) return;
-      let paymentId = null;
-      if (window.Pi && currentUser) {
+      if (!window.Pi || !currentUser) {
+        showMsg("Please click 'Sign in with Pi (Sandbox)' first.", true);
+        return;
+      }
+      showMsg("Starting Testnet payment approval...", false);
+      try {
         await window.Pi.createPayment({
           amount: 0.01,
           memo: "Pi-Trust Shield lock " + currentDeal.deal_id,
           metadata: { deal_id: currentDeal.deal_id },
         }, {
-          onReadyForServerApproval: () => {},
-          onReadyForServerCompletion: (txid) => { paymentId = txid; },
-          onCancel: () => {},
-          onError: () => {},
+          onReadyForServerApproval: async (paymentId) => {
+            const res = await fetch("/api/payments/approve", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ payment_id: paymentId }),
+            });
+            if (!res.ok) {
+              const err = await res.json();
+              showMsg("Approval failed: " + (err.detail || res.status), true);
+            }
+          },
+          onReadyForServerCompletion: async (paymentId, txid) => {
+            const res = await fetch("/api/payments/complete", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ payment_id: paymentId, txid: txid }),
+            });
+            if (!res.ok) {
+              const err = await res.json();
+              showMsg("Completion failed: " + (err.detail || res.status), true);
+              return;
+            }
+            await setStatus("LOCKED_TERMS", "Terms locked on Testnet", paymentId);
+          },
+          onCancel: () => {
+            showMsg("Payment was cancelled.", true);
+          },
+          onError: (error) => {
+            showMsg("Pi SDK error: " + (error.message || error), true);
+          },
         });
+      } catch (err) {
+        showMsg("Payment error: " + (err.message || err), true);
       }
-      await setStatus("LOCKED_TERMS", "Terms locked on Testnet", paymentId);
     }
 
     async function setStatus(nextStatus, note, paymentId = null) {
@@ -107,7 +167,13 @@ HTML_PAGE = """<!doctype html>
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ next_status: nextStatus, note, pi_payment_id: paymentId }),
       });
-      currentDeal = await res.json();
+      const data = await res.json();
+      if (!res.ok) {
+        showMsg(data.detail || "Action not allowed in current state.", true);
+        return;
+      }
+      currentDeal = data;
+      showMsg("Status updated to " + currentDeal.status, false);
       renderDeal();
     }
 
@@ -117,6 +183,12 @@ HTML_PAGE = """<!doctype html>
         `<b>ID:</b> ${currentDeal.deal_id} | <b>Status:</b> ${currentDeal.status}`;
       document.getElementById("qrImg").src = `/api/deals/${currentDeal.deal_id}/qr.png?t=${Date.now()}`;
       document.getElementById("dealJson").innerText = JSON.stringify(currentDeal, null, 2);
+
+      const st = currentDeal.status;
+      document.getElementById("btnLock").disabled = (st !== "DRAFT");
+      document.getElementById("btnDeliver").disabled = (st !== "LOCKED_TERMS");
+      document.getElementById("btnComplete").disabled = (st !== "DELIVERY_SUBMITTED");
+      document.getElementById("btnDispute").disabled = !(st === "LOCKED_TERMS" || st === "DELIVERY_SUBMITTED");
     }
   </script>
 </body>
@@ -128,7 +200,6 @@ HTML_PAGE = """<!doctype html>
 def home():
     return HTML_PAGE
 
-from fastapi.responses import PlainTextResponse
 
 @app.get("/validation-key.txt", response_class=PlainTextResponse)
 def validation_key():
