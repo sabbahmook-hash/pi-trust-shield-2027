@@ -32,6 +32,7 @@ HTML_PAGE = """<!doctype html>
 
   <div class="card">
     <h3>1. Create Agreement</h3>
+    <div id="createMsg" class="msg"></div>
     <input id="seller" value="@mook78mook" />
     <input id="buyer" value="@buyer_demo" />
     <input id="title" value="Used Phone - Local P2P Check" />
@@ -40,8 +41,15 @@ HTML_PAGE = """<!doctype html>
     <button onclick="createDeal()">Create Deal & Generate SHA-256</button>
   </div>
 
+  <div class="card">
+    <h3>2. Load Existing Deal</h3>
+    <div id="lookupMsg" class="msg"></div>
+    <input id="lookupDealId" placeholder="Enter Deal ID (e.g. PTS-4AA66E6F)" />
+    <button class="secondary" onclick="loadExistingDeal()">Load Deal by ID</button>
+  </div>
+
   <div class="card" id="dealBox" style="display:none;">
-    <h3>2. Deal Status & Receipt</h3>
+    <h3>3. Deal Status & Receipt</h3>
     <div id="statusMsg" class="msg"></div>
     <div id="dealSummary"></div>
     <img id="qrImg" class="qr" alt="Receipt QR" />
@@ -60,8 +68,8 @@ HTML_PAGE = """<!doctype html>
       window.Pi.init({ version: "2.0", sandbox: true });
     }
 
-    function showMsg(text, isError = false) {
-      const el = document.getElementById("statusMsg");
+    function setBoxMsg(elementId, text, isError = false) {
+      const el = document.getElementById(elementId);
       if (!text) {
         el.className = "msg";
         el.innerText = "";
@@ -69,6 +77,10 @@ HTML_PAGE = """<!doctype html>
       }
       el.className = isError ? "msg error" : "msg ok";
       el.innerText = text;
+    }
+
+    function showMsg(text, isError = false) {
+      setBoxMsg("statusMsg", text, isError);
     }
 
     async function signInWithPi() {
@@ -88,6 +100,7 @@ HTML_PAGE = """<!doctype html>
     }
 
     async function createDeal() {
+      setBoxMsg("createMsg", "");
       showMsg("");
       const body = {
         seller_pi_user: document.getElementById("seller").value,
@@ -96,19 +109,48 @@ HTML_PAGE = """<!doctype html>
         amount_pi_testnet: parseFloat(document.getElementById("amount").value || "0"),
         delivery_terms: document.getElementById("terms").value,
       };
-      const res = await fetch("/api/deals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showMsg(data.detail || "Failed to create deal", true);
+      try {
+        const res = await fetch("/api/deals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setBoxMsg("createMsg", data.detail || "Failed to create deal", true);
+          return;
+        }
+        currentDeal = data;
+        document.getElementById("lookupDealId").value = currentDeal.deal_id;
+        showMsg("Deal created successfully.", false);
+        renderDeal();
+      } catch (err) {
+        setBoxMsg("createMsg", "Network error: " + (err.message || err), true);
+      }
+    }
+
+    async function loadExistingDeal() {
+      setBoxMsg("lookupMsg", "");
+      const rawId = (document.getElementById("lookupDealId").value || "").trim().toUpperCase();
+      if (!rawId) {
+        setBoxMsg("lookupMsg", "Please enter a Deal ID first (e.g. PTS-4AA66E6F).", true);
         return;
       }
-      currentDeal = data;
-      showMsg("Deal created successfully.", false);
-      renderDeal();
+      try {
+        const res = await fetch(`/api/deals/${encodeURIComponent(rawId)}`);
+        const data = await res.json();
+        if (!res.ok) {
+          setBoxMsg("lookupMsg", data.detail || "Deal not found.", true);
+          return;
+        }
+        currentDeal = data;
+        setBoxMsg("lookupMsg", "Deal loaded from database.", false);
+        showMsg("Loaded deal " + currentDeal.deal_id, false);
+        renderDeal();
+        document.getElementById("dealBox").scrollIntoView({ behavior: "smooth" });
+      } catch (err) {
+        setBoxMsg("lookupMsg", "Network error: " + (err.message || err), true);
+      }
     }
 
     async function lockWithTestnetFee() {
