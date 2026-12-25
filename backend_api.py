@@ -172,7 +172,8 @@ def canonical_payload(deal: dict) -> str:
     return json.dumps(core, sort_keys=True, ensure_ascii=False)
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
+
 def health():
     return {
         "status": "ok",
