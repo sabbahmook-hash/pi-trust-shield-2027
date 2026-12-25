@@ -2,9 +2,12 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, Optional
+from typing import Optional
 
 import qrcode
 from fastapi import FastAPI, HTTPException
@@ -12,6 +15,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="Pi-Trust Shield API")
+
+DB_PATH = os.getenv("DEALS_DB_PATH", "deals.db")
+PI_API_BASE = "https://api.minepi.com/v2"
 
 ALLOWED_TRANSITIONS = {
     "DRAFT": {"LOCKED_TERMS"},
@@ -21,7 +27,38 @@ ALLOWED_TRANSITIONS = {
     "DISPUTE": set(),
 }
 
-DEALS: Dict[str, dict] = {}
+
+def init_db():
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS deals (
+                deal_id TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+def save_deal(deal: dict):
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO deals (deal_id, data) VALUES (?, ?)",
+            (deal["deal_id"], json.dumps(deal, ensure_ascii=False)),
+        )
+        conn.commit()
+
+
+def load_deal(deal_id: str) -> Optional[dict]:
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT data FROM deals WHERE deal_id = ?", (deal_id,)
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+init_db()
 
 
 class CreateDealRequest(BaseModel):
@@ -36,6 +73,42 @@ class TransitionRequest(BaseModel):
     next_status: str
     note: Optional[str] = ""
     pi_payment_id: Optional[str] = None
+
+
+class ApprovePaymentRequest(BaseModel):
+    payment_id: str
+
+
+class CompletePaymentRequest(BaseModel):
+    payment_id: str
+    txid: str
+
+
+def call_pi_api(path: str, payload: Optional[dict] = None) -> dict:
+    api_key = os.getenv("PI_STAGING_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=500, detail="PI_STAGING_API_KEY is not configured on Render")
+
+    url = f"{PI_API_BASE}{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else b""
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={
+            "Authorization": f"Key {api_key}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {"ok": True}
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")
+        raise HTTPException(status_code=502, detail=f"Pi API error ({e.code}): {err_body}")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Pi API connection error: {str(e)}")
 
 
 def canonical_payload(deal: dict) -> str:
@@ -60,6 +133,16 @@ def health():
     }
 
 
+@app.post("/api/payments/approve")
+def approve_payment(req: ApprovePaymentRequest):
+    return call_pi_api(f"/payments/{req.payment_id}/approve")
+
+
+@app.post("/api/payments/complete")
+def complete_payment(req: CompletePaymentRequest):
+    return call_pi_api(f"/payments/{req.payment_id}/complete", {"txid": req.txid})
+
+
 @app.post("/api/deals")
 def create_deal(req: CreateDealRequest):
     deal_id = f"PTS-{uuid.uuid4().hex[:8].upper()}"
@@ -77,13 +160,13 @@ def create_deal(req: CreateDealRequest):
         "events": [{"status": "DRAFT", "at": created_at, "note": "Draft created"}],
     }
     deal["sha256_receipt"] = hashlib.sha256(canonical_payload(deal).encode("utf-8")).hexdigest()
-    DEALS[deal_id] = deal
+    save_deal(deal)
     return deal
 
 
 @app.get("/api/deals/{deal_id}")
 def get_deal(deal_id: str):
-    deal = DEALS.get(deal_id)
+    deal = load_deal(deal_id)
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found")
     return deal
@@ -91,12 +174,15 @@ def get_deal(deal_id: str):
 
 @app.post("/api/deals/{deal_id}/transition")
 def transition_deal(deal_id: str, req: TransitionRequest):
-    deal = DEALS.get(deal_id)
+    deal = load_deal(deal_id)
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found")
     current = deal["status"]
     if req.next_status not in ALLOWED_TRANSITIONS[current]:
-        raise HTTPException(status_code=400, detail=f"Invalid transition: {current} -> {req.next_status}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid transition: {current} -> {req.next_status}",
+        )
     deal["status"] = req.next_status
     if req.pi_payment_id:
         deal["pi_payment_id"] = req.pi_payment_id
@@ -105,12 +191,13 @@ def transition_deal(deal_id: str, req: TransitionRequest):
         "at": datetime.now(timezone.utc).isoformat(),
         "note": req.note or "",
     })
+    save_deal(deal)
     return deal
 
 
 @app.get("/api/deals/{deal_id}/qr.png")
 def deal_qr(deal_id: str):
-    deal = DEALS.get(deal_id)
+    deal = load_deal(deal_id)
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found")
     payload = json.dumps({
