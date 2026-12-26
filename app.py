@@ -536,14 +536,14 @@ HTML_TEMPLATE = """<!doctype html>
       window.Pi.init({ version: "2.0", sandbox: IS_SANDBOX });
     }
 
-    function escapeHtml(str) {
-      return String(str || "")
-        .replace(/&/g, "&")
-        .replace(/</g, "<")
-        .replace(/>/g, ">")
-        .replace(/"/g, """)
-        .replace(/'/g, "'");
-    }
+     function escapeHtml(str) {
+   const div = document.createElement("div");
+   div.textContent = String(str || "");
+   return div.innerHTML
+     .replace(/"/g, String.fromCharCode(38) + "quot;")
+     .replace(/'/g, String.fromCharCode(38) + "#39;");
+ }
+
 
     async function loadFeeConfig() {
       try {
