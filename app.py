@@ -536,14 +536,13 @@ HTML_TEMPLATE = """<!doctype html>
       window.Pi.init({ version: "2.0", sandbox: IS_SANDBOX });
     }
 
-     function escapeHtml(str) {
-   const div = document.createElement("div");
-   div.textContent = String(str || "");
-   return div.innerHTML
-     .replace(/"/g, String.fromCharCode(38) + "quot;")
-     .replace(/'/g, String.fromCharCode(38) + "#39;");
- }
-
+    function escapeHtml(str) {
+      const div = document.createElement("div");
+      div.textContent = String(str || "");
+      return div.innerHTML
+        .replace(/"/g, String.fromCharCode(38) + "quot;")
+        .replace(/'/g, String.fromCharCode(38) + "#39;");
+    }
 
     async function loadFeeConfig() {
       try {
@@ -990,4 +989,6 @@ def home():
 
 @app.get("/validation-key.txt", response_class=PlainTextResponse)
 def validation_key():
+    if IS_PRODUCTION:
+        return "d22cddc410226b1ff9906ab9ccf6f040a6f9325bd86f79a986b6af5f702dfecfc8c5898c0a0eceb2b579750eb2063e1e399f005a560c558c6bc14df93ee8f96f"
     return "da2fa51f092589c2e66f6931ab30a21ae1337f9b05b6dbfa353559c4f43d2086e41ff6654c1a27ffbb1e35a2330cd03b8a83af7daee1e0c6cc75c62f04d0c3bd"
