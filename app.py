@@ -1,6 +1,8 @@
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from backend_api import IS_PRODUCTION, app
 
+APP_SHARE_URL = "https://apppitrustshield2431.pinet.com"
+
 HTML_TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
@@ -382,6 +384,16 @@ HTML_TEMPLATE = """<!doctype html>
       border-top: 1px solid rgba(255, 255, 255, 0.08);
       margin-top: 10px;
     }
+    .legal-links {
+      margin-top: 8px;
+      display: flex;
+      justify-content: center;
+      gap: 16px;
+    }
+    .legal-links a {
+      color: var(--gold-light);
+      text-decoration: underline;
+    }
     /* Clean Printable PDF Invoice Mode */
     @media print {
       body { background: #fff !important; color: #0f172a !important; padding: 0; }
@@ -401,7 +413,11 @@ HTML_TEMPLATE = """<!doctype html>
     </div>
     <p class="subtitle">Verified P2P Invoice, Cryptographic SHA-256 Receipt & Seller Reputation on Pi Network</p>
     <div id="feeBanner" class="fee-banner">Loading live verification fee...</div>
-    <button class="btn-gold" onclick="signInWithPi()">__SIGNIN_LABEL__</button>
+    <div class="row-2">
+      <button class="btn-gold" onclick="signInWithPi()">__SIGNIN_LABEL__</button>
+      <button class="btn-secondary" onclick="shareApp(this)">Share App</button>
+    </div>
+    <div id="shareStatus" class="user-status" style="color:#34d399;"></div>
     <div id="userStatus" class="user-status">Not signed in yet.</div>
   </div>
 
@@ -521,11 +537,16 @@ HTML_TEMPLATE = """<!doctype html>
 
   <div class="disclaimer">
     <b>Disclaimer:</b> Pi-Trust Shield is an independent P2P verification, invoice, and cryptographic receipt layer for Pi Network. It does not hold escrow funds, sell merchandise, or moderate external listings. Both parties are responsible for inspecting items and verifying agreement terms before accepting.
+    <div class="legal-links">
+      <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+      <a href="/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+    </div>
   </div>
 
   <script>
     const IS_SANDBOX = __IS_SANDBOX__;
     const NETWORK_NAME = IS_SANDBOX ? "Testnet" : "Mainnet";
+    const APP_SHARE_URL = "__APP_SHARE_URL__";
 
     let currentUser = null;
     let currentDeal = null;
@@ -542,6 +563,26 @@ HTML_TEMPLATE = """<!doctype html>
       return div.innerHTML
         .replace(/"/g, String.fromCharCode(38) + "quot;")
         .replace(/'/g, String.fromCharCode(38) + "#39;");
+    }
+
+    async function shareApp(btn) {
+      const shareData = {
+        title: "Pi-Trust Shield",
+        text: "Verify P2P invoices and seller trust on Pi Network:",
+        url: APP_SHARE_URL,
+      };
+      const statusEl = document.getElementById("shareStatus");
+      if (navigator.share) {
+        try {
+          await navigator.share(shareData);
+          statusEl.innerText = "App link shared.";
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+        }
+      }
+      await copyText(APP_SHARE_URL, btn);
+      statusEl.innerText = "Link copied: " + APP_SHARE_URL;
     }
 
     async function loadFeeConfig() {
@@ -975,6 +1016,43 @@ HTML_TEMPLATE = """<!doctype html>
 </html>
 """
 
+LEGAL_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>__TITLE__ — Pi-Trust Shield</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 24px 16px;
+      background: #0f071f;
+      color: #f8fafc;
+      line-height: 1.7;
+    }
+    .box {
+      background: #190e33;
+      border: 1px solid #322159;
+      border-radius: 16px;
+      padding: 20px;
+    }
+    h1 { margin: 0 0 12px; font-size: 22px; color: #f5d061; }
+    ul { padding-left: 20px; }
+    a { color: #f5d061; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>__TITLE__</h1>
+    __BODY__
+    <p><a href="/">Back to Pi-Trust Shield</a></p>
+  </div>
+</body>
+</html>
+"""
+
 
 @app.get("/", response_class=HTMLResponse)
 def home():
@@ -983,8 +1061,34 @@ def home():
         .replace("__IS_SANDBOX__", "false" if IS_PRODUCTION else "true")
         .replace("__NETWORK_BADGE__", "Mainnet • Live" if IS_PRODUCTION else "Staging • Testnet")
         .replace("__SIGNIN_LABEL__", "Sign in with Pi" if IS_PRODUCTION else "Sign in with Pi (Sandbox)")
+        .replace("__APP_SHARE_URL__", APP_SHARE_URL)
     )
     return html
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_policy():
+    body = """
+    <ul>
+      <li>We collect only what is needed to run the app: Pi username (when signed in), invoice fields you submit, and payment/verification IDs.</li>
+      <li>We do not sell your data or share it for third-party advertising.</li>
+      <li>Records are used to generate SHA-256 receipts, display seller reputation, and prevent abuse.</li>
+    </ul>
+    """
+    return LEGAL_PAGE.replace("__TITLE__", "Privacy Policy").replace("__BODY__", body)
+
+
+@app.get("/terms", response_class=HTMLResponse)
+def terms_of_service():
+    body = """
+    <ul>
+      <li>Pi-Trust Shield is a P2P invoice, SHA-256 receipt, and reputation tool. It does not hold escrow funds or sell items.</li>
+      <li>Any verification fee supports service operation and integrity checks.</li>
+      <li>Buyers and sellers are responsible for inspecting items and agreeing on delivery terms before accepting.</li>
+      <li>Fraudulent or unlawful use is prohibited.</li>
+    </ul>
+    """
+    return LEGAL_PAGE.replace("__TITLE__", "Terms of Service").replace("__BODY__", body)
 
 
 @app.get("/validation-key.txt", response_class=PlainTextResponse)
