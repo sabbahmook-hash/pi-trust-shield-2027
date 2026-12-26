@@ -21,13 +21,17 @@ app = FastAPI(title="Pi-Trust Shield API")
 DB_PATH = os.getenv("DEALS_DB_PATH", "deals.db")
 PI_API_BASE = "https://api.minepi.com/v2"
 
+# Environment switch: "staging" (default) or "production"
+PI_ENV = os.getenv("PI_ENV", "staging").strip().lower()
+IS_PRODUCTION = PI_ENV == "production"
+
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
 USE_SUPABASE = bool(SUPABASE_URL and SUPABASE_KEY)
 
-# Automatic 12-hour USD -> Pi fee configuration
-LOCK_FEE_USD = float(os.getenv("LOCK_FEE_USD", "0.20"))
-FALLBACK_LOCK_FEE_PI = float(os.getenv("LOCK_FEE_PI", "0.25"))
+# Automatic 12-hour USD -> Pi fee configuration ($0.05 default)
+LOCK_FEE_USD = float(os.getenv("LOCK_FEE_USD", "0.05"))
+FALLBACK_LOCK_FEE_PI = float(os.getenv("LOCK_FEE_PI", "0.88"))
 PRICE_CACHE_TTL_SECONDS = 12 * 3600  # 12 hours
 
 _price_cache = {
@@ -129,13 +133,11 @@ def get_dynamic_fee_info(force_refresh: bool = False) -> dict:
             _price_cache["fetched_at"] = now
             _price_cache["updated_at_iso"] = datetime.now(timezone.utc).isoformat()
         elif _price_cache["fetched_at"] == 0.0:
-            # Avoid hammering failing external APIs on every request; retry after 10 minutes
             _price_cache["fetched_at"] = now - PRICE_CACHE_TTL_SECONDS + 600
 
     pi_usd = _price_cache["pi_usd"]
     if pi_usd and pi_usd > 0:
         raw_fee = LOCK_FEE_USD / pi_usd
-        # Safety clamp between 0.01 Pi and 10.0 Pi
         lock_fee_pi = round(max(0.01, min(10.0, raw_fee)), 2)
         if lock_fee_pi < 0.01:
             lock_fee_pi = 0.01
@@ -143,6 +145,9 @@ def get_dynamic_fee_info(force_refresh: bool = False) -> dict:
         lock_fee_pi = round(FALLBACK_LOCK_FEE_PI, 2)
 
     return {
+        "pi_env": "production" if IS_PRODUCTION else "staging",
+        "sandbox": not IS_PRODUCTION,
+        "network_label": "Mainnet • Live" if IS_PRODUCTION else "Staging • Testnet",
         "lock_fee_pi": lock_fee_pi,
         "lock_fee_usd": round(LOCK_FEE_USD, 2),
         "pi_usd_price": round(pi_usd, 4) if pi_usd else None,
@@ -224,6 +229,8 @@ class CreateDealRequest(BaseModel):
     seller_pi_user: str
     buyer_pi_user: str
     item_title: str
+    item_specs: Optional[str] = ""
+    reference_link: Optional[str] = ""
     amount_pi_testnet: float
     delivery_terms: str
 
@@ -232,6 +239,8 @@ class TransitionRequest(BaseModel):
     next_status: str
     note: Optional[str] = ""
     pi_payment_id: Optional[str] = None
+    actor_pi_user: Optional[str] = ""
+    buyer_accepted_terms: Optional[bool] = False
 
 
 class RateDealRequest(BaseModel):
@@ -249,11 +258,20 @@ class CompletePaymentRequest(BaseModel):
     txid: str
 
 
-def call_pi_api(path: str, payload: Optional[dict] = None) -> dict:
-    api_key = os.getenv("PI_STAGING_API_KEY", "").strip()
-    if not api_key:
+def _get_active_pi_api_key() -> str:
+    if IS_PRODUCTION:
+        key = os.getenv("PI_PRODUCTION_API_KEY", "").strip()
+        if not key:
+            raise HTTPException(status_code=500, detail="PI_PRODUCTION_API_KEY is not configured on Render")
+        return key
+    key = os.getenv("PI_STAGING_API_KEY", "").strip()
+    if not key:
         raise HTTPException(status_code=500, detail="PI_STAGING_API_KEY is not configured on Render")
+    return key
 
+
+def call_pi_api(path: str, payload: Optional[dict] = None) -> dict:
+    api_key = _get_active_pi_api_key()
     url = f"{PI_API_BASE}{path}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else b""
     req = urllib.request.Request(
@@ -282,6 +300,8 @@ def canonical_payload(deal: dict) -> str:
         "seller_pi_user": deal["seller_pi_user"],
         "buyer_pi_user": deal["buyer_pi_user"],
         "item_title": deal["item_title"],
+        "item_specs": deal.get("item_specs", ""),
+        "reference_link": deal.get("reference_link", ""),
         "amount_pi_testnet": deal["amount_pi_testnet"],
         "delivery_terms": deal["delivery_terms"],
         "created_at": deal["created_at"],
@@ -291,10 +311,14 @@ def canonical_payload(deal: dict) -> str:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health():
+    active_key_configured = bool(
+        os.getenv("PI_PRODUCTION_API_KEY") if IS_PRODUCTION else os.getenv("PI_STAGING_API_KEY")
+    )
     return {
         "status": "ok",
-        "network": "Staging (Testnet)",
-        "api_key_configured": bool(os.getenv("PI_STAGING_API_KEY")),
+        "pi_env": "production" if IS_PRODUCTION else "staging",
+        "network": "Production (Mainnet)" if IS_PRODUCTION else "Staging (Testnet)",
+        "api_key_configured": active_key_configured,
         "storage": "supabase" if USE_SUPABASE else "sqlite",
     }
 
@@ -318,25 +342,40 @@ def complete_payment(req: CompletePaymentRequest):
 def create_deal(req: CreateDealRequest):
     seller = req.seller_pi_user.strip()
     buyer = req.buyer_pi_user.strip()
-    if seller and not seller.startswith("@"):
+    title = req.item_title.strip()
+    specs = (req.item_specs or "").strip()
+    ref_link = (req.reference_link or "").strip()
+    terms = req.delivery_terms.strip()
+    if not seller or not buyer or not title or not specs or not terms:
+        raise HTTPException(
+            status_code=400,
+            detail="Please fill in seller, buyer, item title, item specifications, and delivery terms.",
+        )
+    if float(req.amount_pi_testnet) <= 0:
+        raise HTTPException(status_code=400, detail="Agreed amount must be greater than 0.")
+    if not seller.startswith("@"):
         seller = "@" + seller
-    if buyer and not buyer.startswith("@"):
+    if not buyer.startswith("@"):
         buyer = "@" + buyer
 
     deal_id = f"PTS-{uuid.uuid4().hex[:8].upper()}"
     created_at = datetime.now(timezone.utc).isoformat()
     deal = {
         "deal_id": deal_id,
+        "network": "mainnet" if IS_PRODUCTION else "testnet",
         "seller_pi_user": seller,
         "buyer_pi_user": buyer,
-        "item_title": req.item_title.strip(),
+        "item_title": title,
+        "item_specs": specs,
+        "reference_link": ref_link,
         "amount_pi_testnet": round(float(req.amount_pi_testnet), 4),
-        "delivery_terms": req.delivery_terms.strip(),
+        "delivery_terms": terms,
         "created_at": created_at,
         "status": "DRAFT",
         "pi_payment_id": None,
+        "buyer_acceptance": None,
         "rating": None,
-        "events": [{"status": "DRAFT", "at": created_at, "note": "Draft created"}],
+        "events": [{"status": "DRAFT", "at": created_at, "note": "Invoice draft created"}],
     }
     deal["sha256_receipt"] = hashlib.sha256(canonical_payload(deal).encode("utf-8")).hexdigest()
     save_deal(deal)
@@ -362,12 +401,22 @@ def transition_deal(deal_id: str, req: TransitionRequest):
             status_code=400,
             detail=f"Invalid transition: {current} -> {req.next_status}",
         )
+    now_iso = datetime.now(timezone.utc).isoformat()
     deal["status"] = req.next_status
     if req.pi_payment_id:
         deal["pi_payment_id"] = req.pi_payment_id
+    if req.next_status == "LOCKED_TERMS":
+        actor = (req.actor_pi_user or deal.get("buyer_pi_user") or "").strip()
+        if actor and not actor.startswith("@"):
+            actor = "@" + actor
+        deal["buyer_acceptance"] = {
+            "accepted": bool(req.buyer_accepted_terms),
+            "accepted_by": actor,
+            "accepted_at": now_iso,
+        }
     deal["events"].append({
         "status": req.next_status,
-        "at": datetime.now(timezone.utc).isoformat(),
+        "at": now_iso,
         "note": req.note or "",
     })
     save_deal(deal)
