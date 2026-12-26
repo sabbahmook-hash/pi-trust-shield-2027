@@ -1,12 +1,12 @@
 from fastapi.responses import HTMLResponse, PlainTextResponse
-from backend_api import app
+from backend_api import IS_PRODUCTION, app
 
-HTML_PAGE = """<!doctype html>
+HTML_TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Pi-Trust Shield — Verified P2P Trust</title>
+  <title>Pi-Trust Shield — Verified P2P Invoice & Trust</title>
   <script src="https://sdk.minepi.com/pi-sdk.js"></script>
   <style>
     :root {
@@ -15,7 +15,6 @@ HTML_PAGE = """<!doctype html>
       --bg-input: #110924;
       --border: #322159;
       --purple: #6d28d9;
-      --purple-light: #8b5cf6;
       --gold: #d4af37;
       --gold-light: #f5d061;
       --emerald: #10b981;
@@ -26,7 +25,7 @@ HTML_PAGE = """<!doctype html>
     * { box-sizing: border-box; }
     body {
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      max-width: 680px;
+      max-width: 700px;
       margin: 0 auto;
       padding: 18px 14px 40px;
       background: radial-gradient(circle at top, #24114a 0%, var(--bg-deep) 65%);
@@ -92,9 +91,6 @@ HTML_PAGE = """<!doctype html>
       margin: 0 0 12px;
       font-size: 16px;
       color: var(--gold-light);
-      display: flex;
-      align-items: center;
-      gap: 8px;
     }
     label {
       display: block;
@@ -114,9 +110,7 @@ HTML_PAGE = """<!doctype html>
       font-size: 14px;
       outline: none;
     }
-    input:focus, textarea:focus {
-      border-color: var(--gold);
-    }
+    input:focus, textarea:focus { border-color: var(--gold); }
     button {
       width: 100%;
       padding: 12px 14px;
@@ -164,9 +158,7 @@ HTML_PAGE = """<!doctype html>
       grid-template-columns: 1fr 1fr;
       gap: 10px;
     }
-    @media (max-width: 480px) {
-      .row-2 { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 480px) { .row-2 { grid-template-columns: 1fr; } }
     .msg {
       padding: 10px 12px;
       border-radius: 10px;
@@ -222,19 +214,89 @@ HTML_PAGE = """<!doctype html>
       color: #fca5a5;
       border-color: var(--danger);
     }
-    .summary-grid {
+    /* Official Invoice Styling */
+    .invoice-sheet {
       background: #120926;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
-      font-size: 13px;
-      line-height: 1.7;
+      border: 1px solid rgba(212, 175, 55, 0.45);
+      border-radius: 14px;
+      padding: 16px;
       margin-bottom: 12px;
     }
-    .summary-grid b { color: var(--gold-light); }
+    .invoice-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 1px dashed rgba(212, 175, 55, 0.35);
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .invoice-label {
+      font-size: 11px;
+      letter-spacing: 1.4px;
+      text-transform: uppercase;
+      color: var(--gold-light);
+      font-weight: 800;
+    }
+    .invoice-id {
+      font-size: 18px;
+      font-weight: 800;
+      color: #fff;
+      margin-top: 2px;
+    }
+    .invoice-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .invoice-table tr {
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .invoice-table td {
+      padding: 8px 4px;
+      vertical-align: top;
+    }
+    .invoice-table td.k {
+      width: 36%;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .invoice-table td.v {
+      color: var(--text);
+      word-break: break-word;
+    }
+    .invoice-table a {
+      color: var(--gold-light);
+      text-decoration: underline;
+    }
+    .consent-box {
+      background: rgba(212, 175, 55, 0.08);
+      border: 1px solid rgba(212, 175, 55, 0.35);
+      border-radius: 12px;
+      padding: 12px;
+      margin: 12px 0 6px;
+    }
+    .consent-label {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      cursor: pointer;
+      font-size: 13px;
+      color: #f8fafc;
+      line-height: 1.5;
+      margin: 0;
+    }
+    .consent-label input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      margin-top: 2px;
+      flex-shrink: 0;
+      accent-color: #10b981;
+    }
     .copy-bar {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(2, 1fr);
       gap: 8px;
       margin: 10px 0 14px;
     }
@@ -253,10 +315,7 @@ HTML_PAGE = """<!doctype html>
       width: fit-content;
       margin: 12px auto;
     }
-    img.qr {
-      max-width: 200px;
-      display: block;
-    }
+    img.qr { max-width: 190px; display: block; }
     .rep-box {
       background: #120926;
       border: 1px solid rgba(212, 175, 55, 0.28);
@@ -314,93 +373,129 @@ HTML_PAGE = """<!doctype html>
       font-size: 11px;
       margin-top: 8px;
     }
+    .disclaimer {
+      text-align: center;
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.6;
+      padding: 12px 10px 4px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      margin-top: 10px;
+    }
+    /* Clean Printable PDF Invoice Mode */
+    @media print {
+      body { background: #fff !important; color: #0f172a !important; padding: 0; }
+      .no-print, .header-card, .copy-bar, .consent-box, .action-btns, #ratingSection, details { display: none !important; }
+      #dealBox { border: none !important; box-shadow: none !important; background: #fff !important; color: #0f172a !important; padding: 0 !important; }
+      .invoice-sheet { background: #fff !important; border: 2px solid #0f172a !important; color: #0f172a !important; }
+      .invoice-label, .invoice-id, .invoice-table td.k, .invoice-table td.v, .invoice-table a { color: #0f172a !important; }
+      .disclaimer { color: #334155 !important; border-top: 1px solid #cbd5e1 !important; }
+    }
   </style>
 </head>
 <body>
-  <div class="header-card">
+  <div class="header-card no-print">
     <div class="brand-row">
       <h2 class="brand-title">Pi-Trust Shield</h2>
-      <span class="badge">Staging • Testnet</span>
+      <span class="badge">__NETWORK_BADGE__</span>
     </div>
-    <p class="subtitle">Verified P2P Agreement, SHA-256 Receipt & Seller Reputation on Pi Network</p>
+    <p class="subtitle">Verified P2P Invoice, Cryptographic SHA-256 Receipt & Seller Reputation on Pi Network</p>
     <div id="feeBanner" class="fee-banner">Loading live verification fee...</div>
-    <button class="btn-gold" onclick="signInWithPi()">Sign in with Pi (Sandbox)</button>
+    <button class="btn-gold" onclick="signInWithPi()">__SIGNIN_LABEL__</button>
     <div id="userStatus" class="user-status">Not signed in yet.</div>
   </div>
 
-  <div class="card">
-    <h3>1. Create Verified Agreement</h3>
+  <div class="card no-print">
+    <h3>1. Create Verified P2P Invoice</h3>
     <div id="createMsg" class="msg"></div>
     <div class="row-2">
       <div>
         <label for="seller">Seller Pi Username</label>
-        <input id="seller" value="@mook78mook" placeholder="@seller" />
+        <input id="seller" placeholder="@seller_username" />
       </div>
       <div>
         <label for="buyer">Buyer Pi Username</label>
-        <input id="buyer" value="@buyer_demo" placeholder="@buyer" />
+        <input id="buyer" placeholder="@buyer_username" />
       </div>
     </div>
     <div class="row-2">
       <div>
         <label for="title">Item or Service Title</label>
-        <input id="title" value="Used Phone - Local P2P Check" />
+        <input id="title" placeholder="e.g. iPhone 13 Pro 256GB" />
       </div>
       <div>
         <label for="amount">Agreed Amount (Pi)</label>
-        <input id="amount" type="number" step="0.01" value="2.5" />
+        <input id="amount" type="number" step="0.01" placeholder="e.g. 25" />
       </div>
     </div>
+    <label for="specs">Item Specifications & Condition</label>
+    <textarea id="specs" rows="2" placeholder="e.g. Graphite, Battery 91%, original box, no screen scratches, IMEI ends in 4821"></textarea>
+
+    <label for="refLink">Listing / Reference Link (Optional — e.g. Fireside, Pi Chat, or Store URL)</label>
+    <input id="refLink" placeholder="https://... (optional)" />
+
     <label for="terms">Inspection & Delivery Terms</label>
-    <textarea id="terms" rows="2">Inspect screen and battery in person; confirm receipt via QR.</textarea>
-    <button class="btn-primary" onclick="createDeal()">Create Deal & Generate SHA-256</button>
+    <textarea id="terms" rows="2" placeholder="e.g. Inspect device in person; buyer confirms completion via QR code."></textarea>
+
+    <button class="btn-primary" onclick="createDeal()">Generate Verified Invoice & SHA-256</button>
   </div>
 
-  <div class="card">
-    <h3>2. Load Existing Deal</h3>
+  <div class="card no-print">
+    <h3>2. Load Existing Invoice</h3>
     <div id="lookupMsg" class="msg"></div>
-    <input id="lookupDealId" placeholder="Enter Deal ID (e.g. PTS-4AA66E6F)" />
-    <button class="btn-secondary" onclick="loadExistingDeal()">Load Deal by ID</button>
+    <input id="lookupDealId" placeholder="Enter Invoice / Deal ID (e.g. PTS-4AA66E6F)" />
+    <button class="btn-secondary" onclick="loadExistingDeal()">Load Invoice by ID</button>
   </div>
 
-  <div class="card">
+  <div class="card no-print">
     <h3>3. Check Seller Reputation</h3>
     <div id="repMsg" class="msg"></div>
-    <input id="repUsername" placeholder="Enter Seller Pi Username (e.g. @mook78mook)" />
+    <input id="repUsername" placeholder="Enter Seller Pi Username (e.g. @username)" />
     <button class="btn-secondary" onclick="checkSellerReputation()">Check Seller Rating</button>
     <div id="repResult" class="rep-box" style="display:none;"></div>
   </div>
 
   <div class="card" id="dealBox" style="display:none;">
-    <h3>4. Deal Status & Cryptographic Receipt</h3>
-    <div id="statusMsg" class="msg"></div>
+    <h3 class="no-print">4. Official Verified P2P Invoice</h3>
+    <div id="statusMsg" class="msg no-print"></div>
 
-    <div class="stepper" id="stepper">
+    <div class="stepper no-print" id="stepper">
       <div class="step" id="st-draft">1. Draft</div>
-      <div class="step" id="st-locked">2. Locked</div>
+      <div class="step" id="st-locked">2. Accepted & Locked</div>
       <div class="step" id="st-delivered">3. Delivered</div>
       <div class="step" id="st-completed">4. Completed</div>
     </div>
 
-    <div id="dealSummary" class="summary-grid"></div>
-    <div id="dealSellerRep" class="rep-box" style="display:none; margin-bottom:12px;"></div>
-
-    <div class="copy-bar">
-      <button class="btn-copy" onclick="copyText(currentDeal.deal_id, this)">Copy Deal ID</button>
-      <button class="btn-copy" onclick="copyText(currentDeal.sha256_receipt, this)">Copy SHA-256</button>
-      <button class="btn-copy" onclick="copyDealSummary(this)">Copy Summary</button>
-    </div>
+    <div id="invoiceSheet" class="invoice-sheet"></div>
 
     <div class="qr-wrap">
-      <img id="qrImg" class="qr" alt="Receipt QR" />
+      <img id="qrImg" class="qr" alt="Invoice Verification QR" />
     </div>
 
-    <button id="btnLock" class="btn-gold" onclick="lockWithTestnetFee()">Lock Terms + Verification Fee (Pi SDK)</button>
-    <button id="btnDeliver" class="btn-primary" onclick="setStatus('DELIVERY_SUBMITTED', 'Seller marked delivered')">Mark Delivery Submitted</button>
-    <button id="btnComplete" class="btn-emerald" onclick="setStatus('COMPLETED', 'Buyer confirmed receipt')">Confirm Completed</button>
-    <button id="btnDispute" class="btn-danger" onclick="setStatus('DISPUTE', 'Dispute opened for review')">Open Dispute</button>
+    <div id="dealSellerRep" class="rep-box no-print" style="display:none; margin-bottom:12px;"></div>
 
-    <div id="ratingSection" class="rep-box" style="display:none; margin-top:14px;">
+    <div class="copy-bar no-print">
+      <button class="btn-copy" onclick="copyText(currentDeal.deal_id, this)">Copy Invoice ID</button>
+      <button class="btn-copy" onclick="copyText(currentDeal.sha256_receipt, this)">Copy SHA-256</button>
+      <button class="btn-copy" onclick="copyDealSummary(this)">Copy Full Summary</button>
+      <button class="btn-copy" onclick="window.print()">Print / Save PDF</button>
+    </div>
+
+    <div id="buyerConsentBox" class="consent-box no-print" style="display:none;">
+      <label class="consent-label">
+        <input type="checkbox" id="acceptTermsCheck" onchange="updateLockButtonState()" />
+        <span><b>Buyer Acceptance:</b> I have reviewed the item specifications, agreed amount, and delivery terms above, and I accept this Verified P2P Invoice.</span>
+      </label>
+    </div>
+
+    <div class="action-btns no-print">
+      <button id="btnLock" class="btn-gold" onclick="lockWithVerificationFee()">Accept Terms & Lock Invoice (Pi SDK)</button>
+      <button id="btnDeliver" class="btn-primary" onclick="setStatus('DELIVERY_SUBMITTED', 'Seller marked delivered')">Mark Delivery Submitted</button>
+      <button id="btnComplete" class="btn-emerald" onclick="setStatus('COMPLETED', 'Buyer confirmed receipt')">Confirm Completed</button>
+      <button id="btnDispute" class="btn-danger" onclick="setStatus('DISPUTE', 'Dispute opened for review')">Open Dispute</button>
+    </div>
+
+    <div id="ratingSection" class="rep-box no-print" style="display:none; margin-top:14px;">
       <div style="font-weight:700; color:#f5d061; margin-bottom:6px;">Rate Seller (1 to 5 Stars)</div>
       <div id="ratingMsg" class="msg"></div>
       <div id="ratingForm">
@@ -411,27 +506,43 @@ HTML_PAGE = """<!doctype html>
           <button type="button" class="star-btn" onclick="selectStars(4)">★</button>
           <button type="button" class="star-btn" onclick="selectStars(5)">★</button>
         </div>
-        <input id="ratingComment" placeholder="Optional short review (e.g. Fast & honest delivery)" maxlength="280" />
+        <input id="ratingComment" placeholder="Optional short review (e.g. Honest seller & exact item condition)" maxlength="280" />
         <button class="btn-gold" onclick="submitRating()">Submit Seller Rating</button>
       </div>
       <div id="ratingSaved" style="display:none;"></div>
     </div>
 
-    <details>
-      <summary>Technical Proof (Raw JSON & Events)</summary>
+    <details class="no-print">
+      <summary>Technical Proof (Raw JSON & Audit Trail)</summary>
       <button class="btn-copy" style="margin-top:8px;" onclick="copyText(JSON.stringify(currentDeal, null, 2), this)">Copy Full JSON</button>
       <pre><code id="dealJson"></code></pre>
     </details>
   </div>
 
+  <div class="disclaimer">
+    <b>Disclaimer:</b> Pi-Trust Shield is an independent P2P verification, invoice, and cryptographic receipt layer for Pi Network. It does not hold escrow funds, sell merchandise, or moderate external listings. Both parties are responsible for inspecting items and verifying agreement terms before accepting.
+  </div>
+
   <script>
+    const IS_SANDBOX = __IS_SANDBOX__;
+    const NETWORK_NAME = IS_SANDBOX ? "Testnet" : "Mainnet";
+
     let currentUser = null;
     let currentDeal = null;
     let selectedStars = 5;
-    let feeConfig = { lock_fee_pi: 0.25, lock_fee_usd: 0.20, pi_usd_price: null, price_source: "fallback" };
+    let feeConfig = { lock_fee_pi: 0.88, lock_fee_usd: 0.05, pi_usd_price: null, price_source: "fallback" };
 
     if (window.Pi) {
-      window.Pi.init({ version: "2.0", sandbox: true });
+      window.Pi.init({ version: "2.0", sandbox: IS_SANDBOX });
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&")
+        .replace(/</g, "<")
+        .replace(/>/g, ">")
+        .replace(/"/g, """)
+        .replace(/'/g, "'");
     }
 
     async function loadFeeConfig() {
@@ -447,7 +558,7 @@ HTML_PAGE = """<!doctype html>
       document.getElementById("feeBanner").innerText =
         `Verification Fee: ${feeConfig.lock_fee_pi} Pi (~$${feeConfig.lock_fee_usd})${priceText}`;
       document.getElementById("btnLock").innerText =
-        `Lock Terms + Fee (${feeConfig.lock_fee_pi} Pi ≈ $${feeConfig.lock_fee_usd})`;
+        `Accept Terms & Lock Invoice (${feeConfig.lock_fee_pi} Pi ≈ $${feeConfig.lock_fee_usd})`;
     }
     loadFeeConfig();
 
@@ -464,6 +575,13 @@ HTML_PAGE = """<!doctype html>
 
     function showMsg(text, isError = false) {
       setBoxMsg("statusMsg", text, isError);
+    }
+
+    function updateLockButtonState() {
+      if (!currentDeal) return;
+      const isDraft = currentDeal.status === "DRAFT";
+      const checked = document.getElementById("acceptTermsCheck").checked;
+      document.getElementById("btnLock").disabled = !(isDraft && checked);
     }
 
     async function copyText(text, btn) {
@@ -492,23 +610,27 @@ HTML_PAGE = """<!doctype html>
 
     function copyDealSummary(btn) {
       if (!currentDeal) return;
-      const summary = [
-        "Pi-Trust Shield — Verified P2P Receipt",
-        `Deal ID: ${currentDeal.deal_id}`,
+      const lines = [
+        "Pi-Trust Shield — Verified P2P Invoice",
+        `Invoice ID: ${currentDeal.deal_id}`,
         `Status: ${currentDeal.status}`,
         `Seller: ${currentDeal.seller_pi_user}`,
         `Buyer: ${currentDeal.buyer_pi_user}`,
         `Item: ${currentDeal.item_title}`,
+        `Specs: ${currentDeal.item_specs || "-"}`,
         `Amount: ${currentDeal.amount_pi_testnet} Pi`,
         `Terms: ${currentDeal.delivery_terms}`,
-        `SHA-256: ${currentDeal.sha256_receipt}`
-      ].join("\\n");
-      copyText(summary, btn);
+      ];
+      if (currentDeal.reference_link) {
+        lines.push(`Reference: ${currentDeal.reference_link}`);
+      }
+      lines.push(`SHA-256: ${currentDeal.sha256_receipt}`);
+      copyText(lines.join("\\n"), btn);
     }
 
     async function signInWithPi() {
       if (!window.Pi) {
-        document.getElementById("userStatus").innerText = "Open inside Pi Browser Sandbox for Pi Auth.";
+        document.getElementById("userStatus").innerText = "Open inside Pi Browser for Pi Auth.";
         return;
       }
       try {
@@ -517,6 +639,10 @@ HTML_PAGE = """<!doctype html>
         });
         currentUser = auth.user;
         document.getElementById("userStatus").innerText = "Signed in as @" + currentUser.username;
+        const sellerInput = document.getElementById("seller");
+        if (sellerInput && !sellerInput.value.trim()) {
+          sellerInput.value = "@" + currentUser.username;
+        }
       } catch (err) {
         document.getElementById("userStatus").innerText = "Auth error: " + (err.message || err);
       }
@@ -529,6 +655,8 @@ HTML_PAGE = """<!doctype html>
         seller_pi_user: document.getElementById("seller").value,
         buyer_pi_user: document.getElementById("buyer").value,
         item_title: document.getElementById("title").value,
+        item_specs: document.getElementById("specs").value,
+        reference_link: document.getElementById("refLink").value,
         amount_pi_testnet: parseFloat(document.getElementById("amount").value || "0"),
         delivery_terms: document.getElementById("terms").value,
       };
@@ -540,12 +668,12 @@ HTML_PAGE = """<!doctype html>
         });
         const data = await res.json();
         if (!res.ok) {
-          setBoxMsg("createMsg", data.detail || "Failed to create deal", true);
+          setBoxMsg("createMsg", data.detail || "Failed to create invoice", true);
           return;
         }
         currentDeal = data;
         document.getElementById("lookupDealId").value = currentDeal.deal_id;
-        showMsg("Deal created successfully.", false);
+        showMsg("Verified invoice created successfully. Share Invoice ID with the buyer for acceptance.", false);
         renderDeal();
         document.getElementById("dealBox").scrollIntoView({ behavior: "smooth" });
       } catch (err) {
@@ -557,19 +685,19 @@ HTML_PAGE = """<!doctype html>
       setBoxMsg("lookupMsg", "");
       const rawId = (document.getElementById("lookupDealId").value || "").trim().toUpperCase();
       if (!rawId) {
-        setBoxMsg("lookupMsg", "Please enter a Deal ID first (e.g. PTS-4AA66E6F).", true);
+        setBoxMsg("lookupMsg", "Please enter an Invoice / Deal ID first (e.g. PTS-4AA66E6F).", true);
         return;
       }
       try {
         const res = await fetch(`/api/deals/${encodeURIComponent(rawId)}`);
         const data = await res.json();
         if (!res.ok) {
-          setBoxMsg("lookupMsg", data.detail || "Deal not found.", true);
+          setBoxMsg("lookupMsg", data.detail || "Invoice not found.", true);
           return;
         }
         currentDeal = data;
-        setBoxMsg("lookupMsg", "Deal loaded from database.", false);
-        showMsg("Loaded deal " + currentDeal.deal_id, false);
+        setBoxMsg("lookupMsg", "Invoice loaded from database.", false);
+        showMsg("Loaded invoice " + currentDeal.deal_id, false);
         renderDeal();
         document.getElementById("dealBox").scrollIntoView({ behavior: "smooth" });
       } catch (err) {
@@ -581,13 +709,13 @@ HTML_PAGE = """<!doctype html>
       const avgText = rep.average_rating !== null
         ? `<span class="stars-display">${"★".repeat(Math.round(rep.average_rating))}${"☆".repeat(5 - Math.round(rep.average_rating))}</span> <b>${rep.average_rating} / 5</b> (${rep.rated_deals} ratings)`
         : `<span style="color:#a79bc4;">No ratings yet</span>`;
-      let html = `<div><b>Seller:</b> ${rep.seller_pi_user}</div>
+      let html = `<div><b>Seller Reputation:</b> ${escapeHtml(rep.seller_pi_user)}</div>
         <div style="margin:4px 0;">${avgText}</div>
         <div style="font-size:12px; color:#a79bc4;">Completed Deals: <b>${rep.completed_deals}</b> • Total: ${rep.total_deals} • Disputes: ${rep.disputed_deals}</div>`;
       if (rep.recent_reviews && rep.recent_reviews.length > 0) {
         html += `<div style="margin-top:8px; border-top:1px solid #322159; padding-top:6px; font-size:12px;">`;
         rep.recent_reviews.slice(0, 3).forEach(r => {
-          html += `<div style="margin-bottom:4px;">★${r.stars} — <b>${r.item_title}</b>${r.comment ? `: "${r.comment}"` : ""}</div>`;
+          html += `<div style="margin-bottom:4px;">★${r.stars} — <b>${escapeHtml(r.item_title)}</b>${r.comment ? `: "${escapeHtml(r.comment)}"` : ""}</div>`;
         });
         html += `</div>`;
       }
@@ -598,7 +726,7 @@ HTML_PAGE = """<!doctype html>
       setBoxMsg("repMsg", "");
       const u = (document.getElementById("repUsername").value || "").trim();
       if (!u) {
-        setBoxMsg("repMsg", "Please enter a seller Pi username (e.g. @mook78mook).", true);
+        setBoxMsg("repMsg", "Please enter a seller Pi username (e.g. @username).", true);
         return;
       }
       try {
@@ -630,14 +758,18 @@ HTML_PAGE = """<!doctype html>
       }
     }
 
-    async function lockWithTestnetFee() {
+    async function lockWithVerificationFee() {
       if (!currentDeal) return;
-      if (!window.Pi || !currentUser) {
-        showMsg("Please click 'Sign in with Pi (Sandbox)' first.", true);
+      if (!document.getElementById("acceptTermsCheck").checked) {
+        showMsg("Please check the Buyer Acceptance box first to confirm you accept all terms.", true);
         return;
       }
-      const feeAmount = feeConfig.lock_fee_pi || 0.25;
-      showMsg(`Starting Testnet payment approval (${feeAmount} Pi)...`, false);
+      if (!window.Pi || !currentUser) {
+        showMsg("Please sign in with Pi first.", true);
+        return;
+      }
+      const feeAmount = feeConfig.lock_fee_pi || 0.88;
+      showMsg(`Starting ${NETWORK_NAME} payment approval (${feeAmount} Pi)...`, false);
       try {
         await window.Pi.createPayment({
           amount: feeAmount,
@@ -666,7 +798,14 @@ HTML_PAGE = """<!doctype html>
               showMsg("Completion failed: " + (err.detail || res.status), true);
               return;
             }
-            await setStatus("LOCKED_TERMS", `Terms locked on Testnet (${feeAmount} Pi fee)`, paymentId);
+            const actor = currentUser ? "@" + currentUser.username : currentDeal.buyer_pi_user;
+            await setStatus(
+              "LOCKED_TERMS",
+              `Buyer (${actor}) accepted terms & locked invoice on ${NETWORK_NAME} (${feeAmount} Pi fee)`,
+              paymentId,
+              actor,
+              true
+            );
           },
           onCancel: () => {
             showMsg("Payment was cancelled.", true);
@@ -680,12 +819,18 @@ HTML_PAGE = """<!doctype html>
       }
     }
 
-    async function setStatus(nextStatus, note, paymentId = null) {
+    async function setStatus(nextStatus, note, paymentId = null, actor = "", acceptedTerms = false) {
       if (!currentDeal) return;
       const res = await fetch(`/api/deals/${currentDeal.deal_id}/transition`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ next_status: nextStatus, note, pi_payment_id: paymentId }),
+        body: JSON.stringify({
+          next_status: nextStatus,
+          note,
+          pi_payment_id: paymentId,
+          actor_pi_user: actor || (currentUser ? "@" + currentUser.username : ""),
+          buyer_accepted_terms: acceptedTerms,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -752,25 +897,61 @@ HTML_PAGE = """<!doctype html>
       document.getElementById("dealBox").style.display = "block";
       updateStepper(currentDeal.status);
 
-      document.getElementById("dealSummary").innerHTML = `
-        <div><b>Deal ID:</b> ${currentDeal.deal_id}</div>
-        <div><b>Status:</b> ${currentDeal.status}</div>
-        <div><b>Seller:</b> ${currentDeal.seller_pi_user}  |  <b>Buyer:</b> ${currentDeal.buyer_pi_user}</div>
-        <div><b>Item:</b> ${currentDeal.item_title} (${currentDeal.amount_pi_testnet} Pi)</div>
-        <div><b>Terms:</b> ${currentDeal.delivery_terms}</div>
-        <div style="word-break:break-all;"><b>SHA-256:</b> ${currentDeal.sha256_receipt}</div>
+      const createdDate = currentDeal.created_at ? currentDeal.created_at.replace("T", " ").slice(0, 19) + " UTC" : "";
+      const refRaw = (currentDeal.reference_link || "").trim();
+      const refHtml = refRaw
+        ? (/^https?:\\/\\//i.test(refRaw)
+            ? `<a href="${escapeHtml(refRaw)}" target="_blank" rel="noopener noreferrer">${escapeHtml(refRaw)}</a>`
+            : escapeHtml(refRaw))
+        : "<span style='color:#6b5f87;'>Not provided</span>";
+
+      const acc = currentDeal.buyer_acceptance;
+      const acceptanceHtml = acc && acc.accepted
+        ? `<span style="color:#34d399; font-weight:700;">Accepted by ${escapeHtml(acc.accepted_by)} at ${escapeHtml((acc.accepted_at || "").replace("T", " ").slice(0, 19))} UTC</span>`
+        : `<span style="color:#f5d061;">Pending buyer acceptance</span>`;
+
+      document.getElementById("invoiceSheet").innerHTML = `
+        <div class="invoice-header">
+          <div>
+            <div class="invoice-label">Pi-Trust Shield • Verified P2P Invoice</div>
+            <div class="invoice-id">${escapeHtml(currentDeal.deal_id)}</div>
+          </div>
+          <div style="text-align:right;">
+            <span class="badge">${escapeHtml(currentDeal.status)}</span>
+            <div style="font-size:11px; color:#a79bc4; margin-top:4px;">${escapeHtml(createdDate)}</div>
+          </div>
+        </div>
+        <table class="invoice-table">
+          <tr><td class="k">Seller</td><td class="v"><b>${escapeHtml(currentDeal.seller_pi_user)}</b></td></tr>
+          <tr><td class="k">Buyer</td><td class="v"><b>${escapeHtml(currentDeal.buyer_pi_user)}</b></td></tr>
+          <tr><td class="k">Item / Service</td><td class="v"><b>${escapeHtml(currentDeal.item_title)}</b></td></tr>
+          <tr><td class="k">Specifications</td><td class="v">${escapeHtml(currentDeal.item_specs || "Not specified")}</td></tr>
+          <tr><td class="k">Agreed Amount</td><td class="v"><b>${escapeHtml(currentDeal.amount_pi_testnet)} Pi</b></td></tr>
+          <tr><td class="k">Delivery Terms</td><td class="v">${escapeHtml(currentDeal.delivery_terms)}</td></tr>
+          <tr><td class="k">Reference Link</td><td class="v">${refHtml}</td></tr>
+          <tr><td class="k">Buyer Consent</td><td class="v">${acceptanceHtml}</td></tr>
+          <tr><td class="k">SHA-256 Proof</td><td class="v" style="font-family:monospace; font-size:11px;">${escapeHtml(currentDeal.sha256_receipt)}</td></tr>
+        </table>
       `;
 
       document.getElementById("qrImg").src = `/api/deals/${currentDeal.deal_id}/qr.png?t=${Date.now()}`;
       document.getElementById("dealJson").innerText = JSON.stringify(currentDeal, null, 2);
 
       const st = currentDeal.status;
-      document.getElementById("btnLock").disabled = (st !== "DRAFT");
+      const consentBox = document.getElementById("buyerConsentBox");
+      const checkEl = document.getElementById("acceptTermsCheck");
+      if (st === "DRAFT") {
+        consentBox.style.display = "block";
+        checkEl.checked = false;
+      } else {
+        consentBox.style.display = "none";
+      }
+      updateLockButtonState();
+
       document.getElementById("btnDeliver").disabled = (st !== "LOCKED_TERMS");
       document.getElementById("btnComplete").disabled = (st !== "DELIVERY_SUBMITTED");
       document.getElementById("btnDispute").disabled = !(st === "LOCKED_TERMS" || st === "DELIVERY_SUBMITTED");
 
-      // Seller rating section
       const ratingSec = document.getElementById("ratingSection");
       if (st === "COMPLETED") {
         ratingSec.style.display = "block";
@@ -779,7 +960,7 @@ HTML_PAGE = """<!doctype html>
           const saved = document.getElementById("ratingSaved");
           saved.style.display = "block";
           saved.innerHTML = `<div class="stars-display">${"★".repeat(currentDeal.rating.stars)}${"☆".repeat(5 - currentDeal.rating.stars)}</div>
-            <div>Rated <b>${currentDeal.rating.stars}/5</b>${currentDeal.rating.comment ? ` — "${currentDeal.rating.comment}"` : ""}</div>`;
+            <div>Rated <b>${currentDeal.rating.stars}/5</b>${currentDeal.rating.comment ? ` — "${escapeHtml(currentDeal.rating.comment)}"` : ""}</div>`;
         } else {
           document.getElementById("ratingForm").style.display = "block";
           document.getElementById("ratingSaved").style.display = "none";
@@ -798,7 +979,13 @@ HTML_PAGE = """<!doctype html>
 
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return HTML_PAGE
+    html = (
+        HTML_TEMPLATE
+        .replace("__IS_SANDBOX__", "false" if IS_PRODUCTION else "true")
+        .replace("__NETWORK_BADGE__", "Mainnet • Live" if IS_PRODUCTION else "Staging • Testnet")
+        .replace("__SIGNIN_LABEL__", "Sign in with Pi" if IS_PRODUCTION else "Sign in with Pi (Sandbox)")
+    )
+    return html
 
 
 @app.get("/validation-key.txt", response_class=PlainTextResponse)
